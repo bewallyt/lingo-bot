@@ -7,7 +7,7 @@ import {
   fetchThreadRootAsync,
   getBotUserIdAsync,
   postThreadReplyAsync,
-  postThreadReplyWithAudioAsync,
+  postThreadAudioAsync,
   type AudioAttachment
 } from './slack.js'
 import { getSlowSpeed, synthesizeSpeechAsync, type SpeechLanguage } from './tts.js'
@@ -90,22 +90,20 @@ async function synthesizeAudioAsync({
 // instance stops synthesizing audio it cannot post.
 let audioUploadsDisabled = false
 
-// Returns true when the reply went out with audio attached; false means the
-// caller should fall back to the plain text reply.
-async function postWithAudioAsync({
+// Returns true when the audio follow-up message was posted. Never throws:
+// the translation text is already in the thread by the time this runs.
+async function postAudioFollowUpAsync({
   channel,
   threadTs,
-  blocks,
   audio
 }: {
   channel: string
   threadTs: string
-  blocks: Record<string, unknown>[]
   audio: AudioAttachment[]
 }): Promise<boolean> {
   if (audio.length === 0 || audioUploadsDisabled) return false
   try {
-    await postThreadReplyWithAudioAsync({ channel, threadTs, blocks, audio })
+    await postThreadAudioAsync({ channel, threadTs, audio })
     return true
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'unknown'
@@ -179,16 +177,29 @@ async function annotateAndReplyAsync({
   }
 
   const { text: fallbackText, blocks } = buildAnnotationMessage(annotation)
+  // Audio never delays the translation: synthesis starts now (it runs off
+  // the main thread), the text reply is posted right away, and the clips
+  // follow as a second message in the same thread once they are ready.
   const ttsStartedAt = Date.now()
-  const audio = audioUploadsDisabled ? [] : await synthesizeAudioAsync({ annotation, sourceText: text, hasCjk })
-  const ttsMs = Date.now() - ttsStartedAt
+  const audioPromise: Promise<AudioAttachment[]> = audioUploadsDisabled
+    ? Promise.resolve([])
+    : synthesizeAudioAsync({ annotation, sourceText: text, hasCjk }).catch(() => [])
+
   try {
-    const audioPosted = await postWithAudioAsync({ channel, threadTs: replyThreadTs, blocks, audio })
-    if (!audioPosted) await postThreadReplyAsync({ channel, threadTs: replyThreadTs, text: fallbackText, blocks })
-    logDecision({ ...base, outcome: 'annotated', detectedLanguage: annotation.detected_language, languageName: annotation.language_name, hasPinyin: Boolean(annotation.pinyin), hasCjk, audioClips: audioPosted ? audio.length : 0, ttsMs, totalMs: Date.now() - startedAt })
+    await postThreadReplyAsync({ channel, threadTs: replyThreadTs, text: fallbackText, blocks })
+    logDecision({ ...base, outcome: 'annotated', detectedLanguage: annotation.detected_language, languageName: annotation.language_name, hasPinyin: Boolean(annotation.pinyin), hasCjk, totalMs: Date.now() - startedAt })
   } catch (error) {
     logDecision({ ...base, outcome: 'post-failed', reason: error instanceof Error ? error.message : 'unknown' })
     await addWarningReactionAsync({ channel, timestamp: sourceTs })
+    await audioPromise
+    return
+  }
+
+  const audio = await audioPromise
+  const ttsMs = Date.now() - ttsStartedAt
+  const audioPosted = await postAudioFollowUpAsync({ channel, threadTs: replyThreadTs, audio })
+  if (audio.length > 0) {
+    logDecision({ ...base, outcome: audioPosted ? 'audio-posted' : 'audio-skipped', audioClips: audio.length, ttsMs, totalMs: Date.now() - startedAt })
   }
 }
 

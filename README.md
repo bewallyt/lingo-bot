@@ -11,8 +11,8 @@ Portuguese/Mandarin + Brazilian Portuguese speaker):
 | ...with Chinese characters | **wǒmen qù chīfàn ba** tone-marked pinyin on top |
 
 Every reply also carries **spoken audio** for the two languages being learned: a
-🇧🇷 Português clip and/or a 🇨🇳 中文 clip, attached to the same threaded message as
-inline Slack audio players — press play to hear it. Each language comes at natural
+🇧🇷 Português clip and/or a 🇨🇳 中文 clip, posted as a follow-up message in the same
+thread as inline Slack audio players — press play to hear it. Each language comes at natural
 speed plus a 🐢 slow version for practice.
 
 One Claude Haiku call per message does detection + everything. ~$10–18/month at
@@ -27,7 +27,8 @@ Slack message event
         1. verify v0 signature over the RAW body
         2. ack 200 immediately (Slack's 3-second deadline)
         3. waitUntil(): filter -> preprocess -> one Claude call
-                        -> local TTS (pt + zh clips) -> ONE threaded reply (Block Kit + audio files)
+                        -> threaded Block Kit reply (posted immediately)
+                        -> local TTS (pt + zh clips) -> second thread message with the audio files
 ```
 
 - **Loop guard**: anything with `bot_id`/`bot_profile` or a disallowed subtype is dropped
@@ -47,8 +48,10 @@ Slack message event
   played back slowly, so the pitch stays natural. The default setting of 0.5 comes out
   at roughly 0.55–0.6x of natural speed, because these voices stretch a little less
   than asked. The clips are uploaded to
-  Slack, so Slack hosts them and replays cost nothing. If synthesis or the upload fails
-  for any reason, the reply goes out as text only.
+  Slack, so Slack hosts them and replays cost nothing. The translation text is posted
+  first and never waits for audio; synthesis runs alongside and the clips follow as a
+  second message in the thread. If synthesis or the upload fails, the text reply simply
+  has no audio follow-up.
 - **Privacy**: logs contain decision metadata only (language, confidence, latency) — never
   message text. Anthropic's API does not train on inputs.
 
