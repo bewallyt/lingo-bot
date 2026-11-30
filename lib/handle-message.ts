@@ -6,8 +6,11 @@ import {
   fetchMessageBeforeAsync,
   fetchThreadRootAsync,
   getBotUserIdAsync,
-  postThreadReplyAsync
+  postThreadReplyAsync,
+  postThreadReplyWithAudioAsync,
+  type AudioAttachment
 } from './slack.js'
+import { synthesizeSpeechAsync, type SpeechLanguage } from './tts.js'
 
 // Structured decision log — metadata only, never message bodies (Vercel
 // retains function logs).
@@ -29,6 +32,74 @@ async function annotateWithRetryAsync({
   } catch {
     await new Promise(resolve => setTimeout(resolve, 1500))
     return annotateMessageAsync({ text, hasCjk, force })
+  }
+}
+
+const AUDIO_LABELS: Record<SpeechLanguage, { filename: string; title: string }> = {
+  pt: { filename: 'portugues.wav', title: '🇧🇷 Português' },
+  zh: { filename: 'zhongwen.wav', title: '🇨🇳 中文' }
+}
+
+// Spoken audio for the two languages being learned. Portuguese: the original
+// message when it IS Portuguese, otherwise the pt translation. Mandarin: the
+// original when it is Chinese, otherwise the zh translation. Synthesis is
+// local and free, so clips are always generated up front; any failure just
+// means a text-only reply.
+async function synthesizeAudioAsync({
+  annotation,
+  sourceText,
+  hasCjk
+}: {
+  annotation: Annotation
+  sourceText: string
+  hasCjk: boolean
+}): Promise<AudioAttachment[]> {
+  const isChineseSource = hasCjk && annotation.language_name === 'Chinese'
+  const targets: { language: SpeechLanguage; text: string | null }[] = [
+    { language: 'pt', text: annotation.detected_language === 'pt' ? sourceText : annotation.translations.pt },
+    { language: 'zh', text: isChineseSource ? sourceText : annotation.translations.zh }
+  ]
+
+  const clips = await Promise.all(
+    targets.map(async ({ language, text }) => {
+      if (!text) return null
+      try {
+        return await synthesizeSpeechAsync({ text, language })
+      } catch (error) {
+        logDecision({ outcome: 'tts-failed', language, reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' })
+        return null
+      }
+    })
+  )
+  return clips.flatMap(clip => (clip ? [{ ...AUDIO_LABELS[clip.language], wav: clip.wav }] : []))
+}
+
+// Set once Slack rejects an upload for a missing files:write scope, so the
+// instance stops synthesizing audio it cannot post.
+let audioUploadsDisabled = false
+
+// Returns true when the reply went out with audio attached; false means the
+// caller should fall back to the plain text reply.
+async function postWithAudioAsync({
+  channel,
+  threadTs,
+  blocks,
+  audio
+}: {
+  channel: string
+  threadTs: string
+  blocks: Record<string, unknown>[]
+  audio: AudioAttachment[]
+}): Promise<boolean> {
+  if (audio.length === 0 || audioUploadsDisabled) return false
+  try {
+    await postThreadReplyWithAudioAsync({ channel, threadTs, blocks, audio })
+    return true
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'unknown'
+    if (reason.includes('missing_scope')) audioUploadsDisabled = true
+    logDecision({ channel, outcome: 'audio-post-failed', reason })
+    return false
   }
 }
 
@@ -96,9 +167,13 @@ async function annotateAndReplyAsync({
   }
 
   const { text: fallbackText, blocks } = buildAnnotationMessage(annotation)
+  const ttsStartedAt = Date.now()
+  const audio = audioUploadsDisabled ? [] : await synthesizeAudioAsync({ annotation, sourceText: text, hasCjk })
+  const ttsMs = Date.now() - ttsStartedAt
   try {
-    await postThreadReplyAsync({ channel, threadTs: replyThreadTs, text: fallbackText, blocks })
-    logDecision({ ...base, outcome: 'annotated', detectedLanguage: annotation.detected_language, languageName: annotation.language_name, hasPinyin: Boolean(annotation.pinyin), hasCjk, totalMs: Date.now() - startedAt })
+    const audioPosted = await postWithAudioAsync({ channel, threadTs: replyThreadTs, blocks, audio })
+    if (!audioPosted) await postThreadReplyAsync({ channel, threadTs: replyThreadTs, text: fallbackText, blocks })
+    logDecision({ ...base, outcome: 'annotated', detectedLanguage: annotation.detected_language, languageName: annotation.language_name, hasPinyin: Boolean(annotation.pinyin), hasCjk, audioClips: audioPosted ? audio.length : 0, ttsMs, totalMs: Date.now() - startedAt })
   } catch (error) {
     logDecision({ ...base, outcome: 'post-failed', reason: error instanceof Error ? error.message : 'unknown' })
     await addWarningReactionAsync({ channel, timestamp: sourceTs })
@@ -117,6 +192,10 @@ export async function handleMessageAsync({
   // "@lingo ..." messages are handled by the app_mention event — bail here
   // so the same message doesn't get two replies.
   const botUserId = await getBotUserIdAsync().catch(() => null)
+  // Second loop guard: the bot's audio replies are file uploads, and a
+  // file_share event is not guaranteed to carry bot_id the way a plain
+  // chat.postMessage does.
+  if (botUserId && event.user === botUserId) return
   if (botUserId && (event.text ?? '').includes(`<@${botUserId}>`)) {
     logDecision({ eventId, channel: event.channel, ts: event.ts, trigger: 'message', outcome: 'deferred-to-mention' })
     return

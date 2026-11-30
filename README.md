@@ -10,8 +10,13 @@ Portuguese/Mandarin + Brazilian Portuguese speaker):
 | Anything else | 🇺🇸 English + 🇧🇷 Portuguese translations |
 | ...with Chinese characters | **wǒmen qù chīfàn ba** tone-marked pinyin on top |
 
+Every reply also carries **spoken audio** for the two languages being learned: a
+🇧🇷 Português clip and/or a 🇨🇳 中文 clip, attached to the same threaded message as
+inline Slack audio players — press play to hear it.
+
 One Claude Haiku call per message does detection + everything. ~$10–18/month at
-300 messages/day; hosting is $0 (Vercel Hobby).
+300 messages/day; hosting is $0 (Vercel Hobby). The audio adds $0: it is generated
+by an open-source model running inside the function (see *Spoken audio* below).
 
 ## Architecture
 
@@ -20,7 +25,8 @@ Slack message event
   └─> POST /api/slack/events (Vercel function)
         1. verify v0 signature over the RAW body
         2. ack 200 immediately (Slack's 3-second deadline)
-        3. waitUntil(): filter -> preprocess -> one Claude call -> threaded Block Kit reply
+        3. waitUntil(): filter -> preprocess -> one Claude call
+                        -> local TTS (pt + zh clips) -> ONE threaded reply (Block Kit + audio files)
 ```
 
 - **Loop guard**: anything with `bot_id`/`bot_profile` or a disallowed subtype is dropped
@@ -29,6 +35,15 @@ Slack message event
   and the bot stays quiet. A missed translation is cheap; a wrong one is annoying.
 - **Failure signal**: if the LLM or the Slack post fails (after one retry), the bot adds a
   ⚠️ reaction to the original message instead of replying with an error or failing silently.
+- **Spoken audio**: [Piper](https://github.com/rhasspy/piper) VITS voices
+  (`pt_BR-faber-medium`, `zh_CN-chaowen-medium`, both CC0 datasets) run on CPU through
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) — no API key, no per-character
+  bill, roughly 0.1–0.5 s of function CPU per sentence. Because it is free, clips are
+  always generated up front rather than on click. Portuguese audio is the original
+  message when it is Portuguese, otherwise the pt translation; Mandarin audio is the
+  original when it is Chinese, otherwise the zh translation. The clips are uploaded to
+  Slack, so Slack hosts them and replays cost nothing. If synthesis or the upload fails
+  for any reason, the reply goes out as text only.
 - **Privacy**: logs contain decision metadata only (language, confidence, latency) — never
   message text. Anthropic's API does not train on inputs.
 
@@ -49,6 +64,9 @@ Slack message event
    npx vercel env add ANTHROPIC_API_KEY
    npx vercel deploy --prod
    ```
+   `pnpm install` (locally and on Vercel) also downloads the two voice models
+   (~120 MB, checksum-verified) into `models/`; `vercel.json` bundles them into the
+   function.
 4. **Wire the events URL**: app settings → *Event Subscriptions* → set Request URL to
    `https://<your-app>.vercel.app/api/slack/events`. Slack sends a `url_verification`
    challenge; the handler echoes it and you get a green check.
@@ -70,6 +88,13 @@ Slack message event
 | `SLACK_BOT_TOKEN` | — | `xoxb-...` from Install App |
 | `ANTHROPIC_API_KEY` | — | platform.claude.com |
 | `CLAUDE_MODEL` | `claude-haiku-4-5` | Set `claude-sonnet-4-6` (3x cost) if pinyin/translation quality ever disappoints |
+| `LINGO_TTS` | on | Set `off` to disable the audio clips (text replies only) |
+| `LINGO_SKIP_MODELS` | — | Install-time only: `1` skips the voice model download |
+
+The audio clips need the **`files:write`** bot scope. If you installed the app before
+audio existed: add the scope (*OAuth & Permissions*, or re-paste the manifest) and
+**reinstall the app**. Until then the bot notices the missing scope and keeps replying
+with text only.
 
 ## Known v1 trade-offs
 
@@ -79,6 +104,16 @@ Slack message event
 - **Dedupe is in-memory** — Slack retries are already rare because the handler acks
   instantly; a cold-start race can at worst produce one duplicate threaded reply. Add
   Upstash Redis only if you actually observe duplicates.
+- **Audio is robotic-but-correct, not studio quality** — these are small CPU voices.
+  The Mandarin voice picks polyphone readings (行, 得, 还…) from a word lexicon, so on
+  rare sentences its reading can differ from the context-aware pinyin Claude prints;
+  trust the pinyin. Latin-script words inside Chinese text are skipped, and messages
+  over 300 characters get no audio.
+- **`sherpa-onnx-node` is pinned to 1.x** — 2.x dropped the bundled espeak-ng
+  phonemizer the Portuguese voice needs. Don't bump it without replacing the voice.
+- **Function bundle is ~180 MB** (250 MB limit) because of the two voices. If cold
+  starts ever make Slack's 3-second ack flaky, swap in the `-fp16`/`-int8` variants of
+  the same voices (a third of the size) in `scripts/fetch-models.mjs` and `lib/tts.ts`.
 - **Typed pinyin ("ni hao ma") is not auto-detected** — too many Portuguese words are
   valid pinyin syllables (de, da, me, tu, dou, sei, lei), and a false positive means
   annotating your friend's Portuguese as Mandarin. A `py:` prefix trigger is the clean

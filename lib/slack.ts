@@ -117,6 +117,66 @@ export async function postThreadReplyAsync({
   })
 }
 
+export type AudioAttachment = { filename: string; title: string; wav: Buffer }
+
+// files.getUploadURLExternal only accepts form-encoded bodies, and
+// files.completeUploadExternal documents `blocks` as a JSON string — so the
+// upload flow uses form encoding throughout.
+async function slackFormAsync({ method, params }: { method: string; params: Record<string, string> }): Promise<SlackApiBody> {
+  const response = await fetch(`${SLACK_API_BASE}/${method}`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${process.env.SLACK_BOT_TOKEN}`,
+      'content-type': 'application/x-www-form-urlencoded; charset=utf-8'
+    },
+    body: new URLSearchParams(params).toString()
+  })
+  const body = (await response.json()) as SlackApiBody
+  if (!body.ok) throw new Error(`slack ${method} failed: ${body.error ?? 'unknown'}`)
+  return body
+}
+
+async function uploadFileBytesAsync({ filename, wav }: AudioAttachment): Promise<string> {
+  const ticket = await slackFormAsync({
+    method: 'files.getUploadURLExternal',
+    params: { filename, length: String(wav.length) }
+  })
+  const response = await fetch(ticket.upload_url as string, {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: new Uint8Array(wav)
+  })
+  if (!response.ok) throw new Error(`slack file upload failed: HTTP ${response.status}`)
+  return ticket.file_id as string
+}
+
+// Posts the annotation and its audio clips as ONE threaded message: the
+// Block Kit translation on top, each clip as an inline Slack audio player
+// (the "play button") underneath. Slack hosts the files, so replays are free.
+// Needs the files:write scope.
+export async function postThreadReplyWithAudioAsync({
+  channel,
+  threadTs,
+  blocks,
+  audio
+}: {
+  channel: string
+  threadTs: string
+  blocks: Record<string, unknown>[]
+  audio: AudioAttachment[]
+}): Promise<void> {
+  const fileIds = await Promise.all(audio.map(uploadFileBytesAsync))
+  await slackFormAsync({
+    method: 'files.completeUploadExternal',
+    params: {
+      files: JSON.stringify(fileIds.map((id, index) => ({ id, title: audio[index]?.title ?? 'audio' }))),
+      channel_id: channel,
+      thread_ts: threadTs,
+      blocks: JSON.stringify(blocks)
+    }
+  })
+}
+
 export async function addWarningReactionAsync({ channel, timestamp }: { channel: string; timestamp: string }): Promise<void> {
   try {
     await slackApiAsync({ method: 'reactions.add', payload: { channel, timestamp, name: 'warning' } })
