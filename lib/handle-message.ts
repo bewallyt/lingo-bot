@@ -10,7 +10,7 @@ import {
   postThreadReplyWithAudioAsync,
   type AudioAttachment
 } from './slack.js'
-import { synthesizeSpeechAsync, type SpeechLanguage } from './tts.js'
+import { getSlowSpeed, synthesizeSpeechAsync, type SpeechLanguage } from './tts.js'
 
 // Structured decision log — metadata only, never message bodies (Vercel
 // retains function logs).
@@ -36,15 +36,16 @@ async function annotateWithRetryAsync({
 }
 
 const AUDIO_LABELS: Record<SpeechLanguage, { filename: string; title: string }> = {
-  pt: { filename: 'portugues.wav', title: '🇧🇷 Português' },
-  zh: { filename: 'zhongwen.wav', title: '🇨🇳 中文' }
+  pt: { filename: 'portugues', title: '🇧🇷 Português' },
+  zh: { filename: 'zhongwen', title: '🇨🇳 中文' }
 }
 
 // Spoken audio for the two languages being learned. Portuguese: the original
 // message when it IS Portuguese, otherwise the pt translation. Mandarin: the
-// original when it is Chinese, otherwise the zh translation. Synthesis is
+// original when it is Chinese, otherwise the zh translation. Each language
+// gets a natural-speed clip followed by a slow one for practice. Synthesis is
 // local and free, so clips are always generated up front; any failure just
-// means a text-only reply.
+// means a text-only reply (or a missing slow clip).
 async function synthesizeAudioAsync({
   annotation,
   sourceText,
@@ -60,18 +61,29 @@ async function synthesizeAudioAsync({
     { language: 'zh', text: isChineseSource ? sourceText : annotation.translations.zh }
   ]
 
-  const clips = await Promise.all(
-    targets.map(async ({ language, text }) => {
-      if (!text) return null
+  const slowSpeed = getSlowSpeed()
+  // Languages run in parallel (separate engines); the two speeds of one
+  // language run back to back on the same engine.
+  const perLanguage = await Promise.all(
+    targets.map(async ({ language, text }): Promise<AudioAttachment[]> => {
+      if (!text) return []
+      const { filename, title } = AUDIO_LABELS[language]
+      const attachments: AudioAttachment[] = []
       try {
-        return await synthesizeSpeechAsync({ text, language })
+        const normal = await synthesizeSpeechAsync({ text, language })
+        if (!normal) return []
+        attachments.push({ filename: `${filename}.wav`, title, wav: normal.wav })
+        if (slowSpeed) {
+          const slow = await synthesizeSpeechAsync({ text, language, speed: slowSpeed })
+          if (slow) attachments.push({ filename: `${filename}-slow.wav`, title: `${title} · 🐢 slow`, wav: slow.wav })
+        }
       } catch (error) {
         logDecision({ outcome: 'tts-failed', language, reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' })
-        return null
       }
+      return attachments
     })
   )
-  return clips.flatMap(clip => (clip ? [{ ...AUDIO_LABELS[clip.language], wav: clip.wav }] : []))
+  return perLanguage.flat()
 }
 
 // Set once Slack rejects an upload for a missing files:write scope, so the

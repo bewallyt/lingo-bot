@@ -12,7 +12,8 @@ Portuguese/Mandarin + Brazilian Portuguese speaker):
 
 Every reply also carries **spoken audio** for the two languages being learned: a
 🇧🇷 Português clip and/or a 🇨🇳 中文 clip, attached to the same threaded message as
-inline Slack audio players — press play to hear it.
+inline Slack audio players — press play to hear it. Each language comes at natural
+speed plus a 🐢 slow version for practice.
 
 One Claude Haiku call per message does detection + everything. ~$10–18/month at
 300 messages/day; hosting is $0 (Vercel Hobby). The audio adds $0: it is generated
@@ -41,7 +42,11 @@ Slack message event
   bill, roughly 0.1–0.5 s of function CPU per sentence. Because it is free, clips are
   always generated up front rather than on click. Portuguese audio is the original
   message when it is Portuguese, otherwise the pt translation; Mandarin audio is the
-  original when it is Chinese, otherwise the zh translation. The clips are uploaded to
+  original when it is Chinese, otherwise the zh translation. Each language also gets
+  a slow clip: the voice is re-synthesized with longer sounds rather than a recording
+  played back slowly, so the pitch stays natural. The default setting of 0.5 comes out
+  at roughly 0.55–0.6x of natural speed, because these voices stretch a little less
+  than asked. The clips are uploaded to
   Slack, so Slack hosts them and replays cost nothing. If synthesis or the upload fails
   for any reason, the reply goes out as text only.
 - **Privacy**: logs contain decision metadata only (language, confidence, latency) — never
@@ -89,6 +94,7 @@ Slack message event
 | `ANTHROPIC_API_KEY` | — | platform.claude.com |
 | `CLAUDE_MODEL` | `claude-haiku-4-5` | Set `claude-sonnet-4-6` (3x cost) if pinyin/translation quality ever disappoints |
 | `LINGO_TTS` | on | Set `off` to disable the audio clips (text replies only) |
+| `LINGO_TTS_SLOW_SPEED` | `0.5` | Speed setting of the extra slow clip (0.3–0.95, lower is slower); `off` drops the slow clip |
 | `LINGO_SKIP_MODELS` | — | Install-time only: `1` skips the voice model download |
 
 The audio clips need the **`files:write`** bot scope. If you installed the app before
