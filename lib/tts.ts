@@ -13,6 +13,21 @@ export type SpeechLanguage = 'pt' | 'zh'
 
 export type SpeechClip = { language: SpeechLanguage; wav: Buffer; durationSeconds: number }
 
+const DEFAULT_SLOW_SPEED = 0.5
+
+// Speed setting of the extra "slow" clip. The voice itself is re-synthesized
+// with longer sounds (not a slowed-down recording), so pitch stays natural.
+// The setting is nominal: these voices stretch a little less than asked, so
+// 0.5 measures out at roughly 0.55-0.6x of natural speed. LINGO_TTS_SLOW_SPEED
+// overrides the default; "off" (or any value outside 0.3-0.95) disables the
+// slow clip.
+export function getSlowSpeed(): number | null {
+  const raw = process.env.LINGO_TTS_SLOW_SPEED
+  if (raw === undefined || raw.trim() === '') return DEFAULT_SLOW_SPEED
+  const speed = Number(raw)
+  return Number.isFinite(speed) && speed >= 0.3 && speed <= 0.95 ? speed : null
+}
+
 type GeneratedAudio = { samples: Float32Array; sampleRate: number }
 type OfflineTts = {
   generateAsync(request: { text: string; sid: number; speed: number; enableExternalBuffer?: boolean }): Promise<GeneratedAudio>
@@ -138,7 +153,15 @@ function encodeWav({ samples, sampleRate }: GeneratedAudio): Buffer {
 }
 
 // Returns null when there is nothing speakable or TTS is unavailable.
-export async function synthesizeSpeechAsync({ text, language }: { text: string; language: SpeechLanguage }): Promise<SpeechClip | null> {
+export async function synthesizeSpeechAsync({
+  text,
+  language,
+  speed = 1.0
+}: {
+  text: string
+  language: SpeechLanguage
+  speed?: number
+}): Promise<SpeechClip | null> {
   if (process.env.LINGO_TTS === 'off') return null
   const speech = prepareSpeechText({ text, language })
   if (!speech) return null
@@ -146,7 +169,7 @@ export async function synthesizeSpeechAsync({ text, language }: { text: string; 
   if (!engine) return null
 
   // enableExternalBuffer:false copies samples into a normal JS-owned array
-  const audio = await engine.generateAsync({ text: speech, sid: 0, speed: 1.0, enableExternalBuffer: false })
+  const audio = await engine.generateAsync({ text: speech, sid: 0, speed, enableExternalBuffer: false })
   if (!audio.samples || audio.samples.length === 0) return null
   return { language, wav: encodeWav(audio), durationSeconds: audio.samples.length / audio.sampleRate }
 }
