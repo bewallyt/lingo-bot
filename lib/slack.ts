@@ -119,9 +119,8 @@ export async function postThreadReplyAsync({
 
 export type AudioAttachment = { filename: string; title: string; wav: Buffer }
 
-// files.getUploadURLExternal only accepts form-encoded bodies, and
-// files.completeUploadExternal documents `blocks` as a JSON string — so the
-// upload flow uses form encoding throughout.
+// files.getUploadURLExternal only accepts form-encoded bodies, so the upload
+// flow uses form encoding throughout.
 async function slackFormAsync({ method, params }: { method: string; params: Record<string, string> }): Promise<SlackApiBody> {
   const response = await fetch(`${SLACK_API_BASE}/${method}`, {
     method: 'POST',
@@ -150,19 +149,16 @@ async function uploadFileBytesAsync({ filename, wav }: AudioAttachment): Promise
   return ticket.file_id as string
 }
 
-// Posts the annotation and its audio clips as ONE threaded message: the
-// Block Kit translation on top, each clip as an inline Slack audio player
-// (the "play button") underneath. Slack hosts the files, so replays are free.
-// Needs the files:write scope.
-export async function postThreadReplyWithAudioAsync({
+// Posts the audio clips as a follow-up message in the thread; each clip
+// renders as an inline Slack audio player (the "play button"). Slack hosts
+// the files, so replays are free. Needs the files:write scope.
+export async function postThreadAudioAsync({
   channel,
   threadTs,
-  blocks,
   audio
 }: {
   channel: string
   threadTs: string
-  blocks: Record<string, unknown>[]
   audio: AudioAttachment[]
 }): Promise<void> {
   const fileIds = await Promise.all(audio.map(uploadFileBytesAsync))
@@ -171,8 +167,7 @@ export async function postThreadReplyWithAudioAsync({
     params: {
       files: JSON.stringify(fileIds.map((id, index) => ({ id, title: audio[index]?.title ?? 'audio' }))),
       channel_id: channel,
-      thread_ts: threadTs,
-      blocks: JSON.stringify(blocks)
+      thread_ts: threadTs
     }
   })
 }
